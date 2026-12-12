@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import javax.sql.DataSource;
 
@@ -41,7 +42,6 @@ import org.testcontainers.containers.Network;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
-import org.testcontainers.utility.MountableFile;
 
 
 /**
@@ -73,22 +73,20 @@ public class EmbeddedPostgres implements Closeable {
     EmbeddedPostgres(Map<String, String> postgresConfig,
                      Map<String, String> localeConfig,
                      Map<String, BindMount> bindMounts,
-                     Map<String, String> copiesToContainer,
                      Optional<Network> network,
                      Optional<String> networkAlias,
                      DockerImageName image,
                      Duration pgStartupWait,
                      String databaseName,
-                     String username,
-                     String password
+                     List<Consumer<? super PostgreSQLContainer>> containerCustomizers
     ) throws IOException {
-        LOG.trace("Starting containers with image {}, pgConfig {}, localeConfig {}, bindMounts {}, copiesToContainer {}, pgStartupWait {}, dbName {} ", image,
-                postgresConfig, localeConfig, bindMounts, copiesToContainer, pgStartupWait, databaseName);
+        LOG.trace("Starting containers with image {}, pgConfig {}, localeConfig {}, bindMounts {}, pgStartupWait {}, dbName {} ", image,
+                postgresConfig, localeConfig, bindMounts, pgStartupWait, databaseName);
         image = image.asCompatibleSubstituteFor(POSTGRES);
         this.postgreDBContainer = new PostgreSQLContainer(image)
                 .withDatabaseName(databaseName)
-                .withUsername(username)
-                .withPassword(password)
+                .withUsername(POSTGRES)
+                .withPassword(POSTGRES)
                 .withStartupTimeout(pgStartupWait)
                 .withLogConsumer(new Slf4jLogConsumer(LOG))
                 // https://github.com/docker-library/docs/blob/master/postgres/README.md#postgres_initdb_args
@@ -98,10 +96,9 @@ public class EmbeddedPostgres implements Closeable {
         cmd.addAll(createConfigOptions(postgresConfig));
         postgreDBContainer.setCommand(cmd.toArray(new String[0]));
         processBindMounts(postgreDBContainer, bindMounts);
-        copiesToContainer.forEach((remoteFile, localFile) ->
-                postgreDBContainer.withCopyFileToContainer(MountableFile.forHostPath(localFile), remoteFile));
         network.ifPresent(postgreDBContainer::withNetwork);
         networkAlias.ifPresent(postgreDBContainer::withNetworkAliases);
+        containerCustomizers.forEach(customizer -> customizer.accept(postgreDBContainer));
         postgreDBContainer.start();
     }
 
@@ -211,12 +208,9 @@ public class EmbeddedPostgres implements Closeable {
 
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     public static class Builder {
-        private String username = POSTGRES;
-        private String password = POSTGRES;
         private final Map<String, String> config = new HashMap<>();
         private final Map<String, String> localeConfig = new HashMap<>();
         private final Map<String, BindMount> bindMounts = new HashMap<>();
-        private final Map<String, String> copiesToContainer = new HashMap<>();
         private Optional<Network> network = Optional.empty();
 
         private Duration pgStartupWait = DEFAULT_PG_STARTUP_WAIT;
@@ -224,6 +218,7 @@ public class EmbeddedPostgres implements Closeable {
         private DockerImageName image = getDefaultImage();
         private String databaseName = POSTGRES;
         private Optional<String> networkAlias = Optional.empty();
+        private final List<Consumer<? super PostgreSQLContainer>> containerCustomizers = new ArrayList<>();
 
         // See comments at top for the logic.
         DockerImageName getDefaultImage() {
@@ -291,28 +286,6 @@ public class EmbeddedPostgres implements Closeable {
         }
 
         /**
-         * Copy a local file or directory into the container before it starts. Unlike a bind mount, this works where
-         * the Docker daemon cannot see the local file system, as with Docker on a Windows host or a remote daemon.
-         * @param localFile local file or directory
-         * @param remoteFile where it goes in the container
-         * @return builder
-         */
-        public Builder copyToContainer(String localFile, String remoteFile) {
-            copiesToContainer.put(remoteFile, localFile);
-            return this;
-        }
-
-        public Builder setUsername(String username) {
-            this.username = username;
-            return this;
-        }
-
-        public Builder setPassword(String password) {
-            this.password = password;
-            return this;
-        }
-
-        /**
          * Set up a bind mount between the local file system and the remote
          * @param bindMount object representing this bind
          * @return builder
@@ -376,12 +349,26 @@ public class EmbeddedPostgres implements Closeable {
             return this;
         }
 
+        /**
+         * Customize the container after the other settings of this builder and before it starts, for anything the
+         * builder has no setting for, such as the user name, files to copy into the container or a tmpfs.
+         * Customizers run in the order they were added. The builder's equals and hashCode, which
+         * {@link PreparedDbProvider} uses to share a cluster, compare customizers with their own equals, so reuse
+         * one instance wherever the same cluster should be shared.
+         * @param customizer customizes the container
+         * @return builder
+         */
+        public Builder customizeContainer(Consumer<? super PostgreSQLContainer> customizer) {
+            containerCustomizers.add(Objects.requireNonNull(customizer));
+            return this;
+        }
+
         DockerImageName getImage() {
             return image;
         }
 
         public EmbeddedPostgres start() throws IOException {
-            return new EmbeddedPostgres(config, localeConfig, bindMounts, copiesToContainer, network, networkAlias, image, pgStartupWait, databaseName, username, password);
+            return new EmbeddedPostgres(config, localeConfig, bindMounts, network, networkAlias, image, pgStartupWait, databaseName, containerCustomizers);
         }
 
         @Override
@@ -393,12 +380,12 @@ public class EmbeddedPostgres implements Closeable {
                 return false;
             }
             Builder builder = (Builder) o;
-            return Objects.equals(config, builder.config) && Objects.equals(localeConfig, builder.localeConfig) && Objects.equals(bindMounts, builder.bindMounts) && Objects.equals(copiesToContainer, builder.copiesToContainer) && Objects.equals(network, builder.network) && Objects.equals(pgStartupWait, builder.pgStartupWait) && Objects.equals(image, builder.image) && Objects.equals(databaseName, builder.databaseName) && Objects.equals(networkAlias, builder.networkAlias) && Objects.equals(username, builder.username) && Objects.equals(password, builder.password);
+            return Objects.equals(config, builder.config) && Objects.equals(localeConfig, builder.localeConfig) && Objects.equals(bindMounts, builder.bindMounts) && Objects.equals(network, builder.network) && Objects.equals(pgStartupWait, builder.pgStartupWait) && Objects.equals(image, builder.image) && Objects.equals(databaseName, builder.databaseName) && Objects.equals(networkAlias, builder.networkAlias) && Objects.equals(containerCustomizers, builder.containerCustomizers);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(config, localeConfig, bindMounts, copiesToContainer, network, pgStartupWait, image, databaseName, networkAlias, username, password);
+            return Objects.hash(config, localeConfig, bindMounts, network, pgStartupWait, image, databaseName, networkAlias, containerCustomizers);
         }
     }
 

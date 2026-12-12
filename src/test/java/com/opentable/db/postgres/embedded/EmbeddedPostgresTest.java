@@ -19,20 +19,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Collections;
 
 import javax.sql.DataSource;
 
 import org.apache.commons.lang3.SystemUtils;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.utility.DockerImageName;
 
 public class EmbeddedPostgresTest
@@ -122,18 +120,17 @@ public class EmbeddedPostgresTest
     }
 
     @Test
-    public void testCopyToContainer(@TempDir Path initScripts) throws IOException, SQLException {
-        // The container's postgres user reads the copy, which keeps the modes it has here, like a bind mount would
-        assertTrue(initScripts.toFile().setReadable(true, false) && initScripts.toFile().setExecutable(true, false));
-        Files.write(initScripts.resolve("init.sql"), "CREATE TABLE copied (id int);".getBytes());
+    public void testCustomizeContainer() throws IOException, SQLException {
         try (EmbeddedPostgres pg = EmbeddedPostgres.builder()
-                .copyToContainer(initScripts.toString(), "/docker-entrypoint-initdb.d")
+                .customizeContainer(container -> container.withUsername("custom"))
+                .customizeContainer(container -> container.withTmpFs(Collections.singletonMap("/var/lib/postgresql/data", "rw")))
                 .start();
              Connection c = pg.getPostgresDatabase().getConnection();
              Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT count(*) FROM copied")) {
+             ResultSet rs = s.executeQuery("SELECT current_user, pg_read_file('/proc/self/mounts')")) {
             assertTrue(rs.next());
-            assertEquals(0, rs.getInt(1));
+            assertEquals("custom", rs.getString(1));
+            assertTrue(rs.getString(2).contains("tmpfs /var/lib/postgresql/data tmpfs"), rs.getString(2));
         }
     }
 
