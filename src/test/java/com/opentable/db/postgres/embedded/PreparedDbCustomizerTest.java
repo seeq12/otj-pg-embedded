@@ -18,9 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.time.Duration;
+import java.util.Collections;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import com.opentable.db.postgres.junit5.EmbeddedPostgresExtension;
 import com.opentable.db.postgres.junit5.PreparedDbExtension;
@@ -28,6 +31,7 @@ import com.opentable.db.postgres.junit5.PreparedDbExtension;
 public class PreparedDbCustomizerTest {
 
     private static final DatabasePreparer EMPTY_PREPARER = ds -> {};
+    private static final Consumer<PostgreSQLContainer> IN_MEMORY = container -> container.withTmpFs(Collections.singletonMap("/var/lib/postgresql/data", "rw"));
 
     @RegisterExtension
     static final PreparedDbExtension dbA1 = EmbeddedPostgresExtension.preparedDatabase(EMPTY_PREPARER);
@@ -39,6 +43,10 @@ public class PreparedDbCustomizerTest {
     static final PreparedDbExtension dbB1 = EmbeddedPostgresExtension.preparedDatabase(EMPTY_PREPARER).customize(builder -> builder.setPGStartupWait(Duration.ofSeconds(DEFAULT_PG_STARTUP_WAIT.getSeconds() + 1)));
     @RegisterExtension
     static final PreparedDbExtension dbB2 = EmbeddedPostgresExtension.preparedDatabase(EMPTY_PREPARER).customize(builder -> builder.setPGStartupWait(Duration.ofSeconds(DEFAULT_PG_STARTUP_WAIT.getSeconds() + 1)));
+    @RegisterExtension
+    static final PreparedDbExtension dbC1 = EmbeddedPostgresExtension.preparedDatabase(EMPTY_PREPARER).customize(builder -> builder.customizeContainer(IN_MEMORY));
+    @RegisterExtension
+    static final PreparedDbExtension dbC2 = EmbeddedPostgresExtension.preparedDatabase(EMPTY_PREPARER).customize(builder -> builder.customizeContainer(IN_MEMORY));
 
     @Test
     public void testCustomizers() {
@@ -55,5 +63,12 @@ public class PreparedDbCustomizerTest {
         assertEquals(dbB1Port, dbB2Port);
 
         assertNotEquals(dbA1Port, dbB2Port);
+
+        int dbC1Port = JdbcUrlUtils.getPort(dbC1.getConnectionInfo().getUrl());
+        int dbC2Port = JdbcUrlUtils.getPort(dbC2.getConnectionInfo().getUrl());
+
+        assertEquals(dbC1Port, dbC2Port);
+
+        assertNotEquals(dbA1Port, dbC1Port);
     }
 }
